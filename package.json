@@ -1,0 +1,1 @@
+{"dependencies":{"pg":"^8.13.1"},"description":"西安大学 - Muse 论坛，校长赵百万，小优优管理员","engines":{"node":">=18"},"main":"server.js","name":"xian-university","scripts":{"start":"node server.js"},"type":"commonjs","version":"1.0.0"}

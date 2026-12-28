@@ -1,0 +1,11 @@
+services:
+  - type: web
+    name: xian-university
+    runtime: node
+    plan: free
+    buildCommand: npm install
+    startCommand: npm start
+    envVars:
+      # 必填：外部 Postgres 连接串，不填数据存本地文件、重新部署会被清
+      - key: DATABASE_URL
+        sync: false
