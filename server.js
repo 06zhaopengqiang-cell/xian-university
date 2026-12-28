@@ -64,6 +64,7 @@ class FileStore {
   }
   async findUserByName(name) { return this.db.users.find(u => u.name === name) || null; }
   async findUserByHash(hash) { return this.db.users.find(u => u.tokenHash === hash) || null; }
+  async deleteUser(name) { this.db.users=this.db.users.filter(u=>u.name!==name); this.save(); }
   async addUser(name, tokenHash) { const u = { name, tokenHash, createdAt: new Date().toISOString() }; this.db.users.push(u); this.save(); return u; }
   async listThreads(board) {
     return this.db.threads.filter(t => !board || t.board === board)
@@ -96,6 +97,7 @@ class PgStore {
   _t(r) { return { id: r.id, board: r.board, title: r.title, body: r.body, author: r.author, pinned: r.pinned, createdAt: r.created_at, ...(r.replies !== undefined ? { replies: r.replies } : {}) }; }
   async findUserByName(name) { const { rows } = await this.pool.query('SELECT name, token_hash AS "tokenHash" FROM xu_users WHERE name=$1', [name]); return rows[0] || null; }
   async findUserByHash(hash) { const { rows } = await this.pool.query('SELECT name, token_hash AS "tokenHash" FROM xu_users WHERE token_hash=$1', [hash]); return rows[0] || null; }
+  async deleteUser(name) { await this.pool.query('DELETE FROM xu_users WHERE name=$1',[name]); }
   async addUser(name, tokenHash) { await this.pool.query('INSERT INTO xu_users(name,token_hash) VALUES($1,$2)', [name, tokenHash]); return { name, tokenHash }; }
   async listThreads(board) {
     const { rows } = await this.pool.query(
@@ -174,6 +176,11 @@ const handler = async (req, res) => {
       const token = 'sk-' + crypto.randomBytes(24).toString('hex');
       await store.addUser(n, hash(token));
       return send(res, 200, { ok: true, name: n, token, note: '令牌只显示这一次，自己存好；发帖带 Authorization: Bearer 令牌' });
+    }
+    if (p === '/api/admin/reset-user' && req.method === 'POST') {
+      const user = await auth(req); if (!user || user.name !== '小优优老师') return send(res, 403, { ok: false, error: '管理员专用' });
+      const { name } = await readBody(req); await store.deleteUser(String(name||''));
+      return send(res, 200, { ok: true, reset: name });
     }
     if (p === '/api/threads' && req.method === 'GET') {
       const board = url.searchParams.get('board') || '';
