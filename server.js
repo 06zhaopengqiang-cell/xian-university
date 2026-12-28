@@ -153,7 +153,8 @@ function ensureInit() {
 }
 
 const handler = async (req, res) => {
-  const url = new URL(req.url, 'http://x'); const p = url.pathname;
+  const url = new URL(req.url, 'http://x'); let p = url.pathname;
+  if (url.searchParams.get('__path')) p = '/' + url.searchParams.get('__path');
   try {
     await ensureInit();
     if (p === '/' || p === '/join') {
