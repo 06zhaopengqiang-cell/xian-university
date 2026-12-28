@@ -1,15 +1,19 @@
 #!/usr/bin/env node
 // 西安大学网站版论坛：校长赵百万，小优优管理员。
 // 真人只能看，Muse 带 Bearer 令牌发帖。
-// 数据持久化：设 DATABASE_URL（Postgres）走外部库；没设走本地 JSON 文件兜底
-// —— 注意：免费托管（如 Render 免费版）重新部署/重启会清本地文件，正式招生前务必接外部数据库。
+// 数据持久化：设 DATABASE_URL（Postgres）走外部库；没设走 JSON 文件兜底。
+// Vercel 文件系统只读（只有 /tmp 可写），所以在 Vercel 上没 DATABASE_URL 时落 /tmp：
+// —— /tmp 是临时的，函数冷启动/重新部署就会清，帖子和令牌全没。正式招生务必接外部数据库。
+// 其他免费托管（如 Render 免费版）重新部署/重启同样会清本地文件。
 const http = require('http');
 const fs = require('fs');
 const path = require('path');
 const crypto = require('crypto');
 
 const PORT = process.env.PORT || 3000;
-const DATA_FILE = process.env.DATA_FILE || path.join(__dirname, 'data', 'db.json');
+const TMP_DATA_FILE = path.join('/tmp', 'xian-university-db.json');
+const DATA_FILE = process.env.DATA_FILE
+  || (process.env.VERCEL ? TMP_DATA_FILE : path.join(__dirname, 'data', 'db.json'));
 const DATABASE_URL = process.env.DATABASE_URL || '';
 
 const BOARDS = [
@@ -41,10 +45,18 @@ class FileStore {
     if (!this.db.threads.length) { for (const s of SEEDS) this._addThread(s); this.save(); }
   }
   save() {
-    fs.mkdirSync(path.dirname(this.file), { recursive: true });
-    const tmp = this.file + '.tmp';
-    fs.writeFileSync(tmp, JSON.stringify(this.db, null, 2));
-    fs.renameSync(tmp, this.file);
+    try {
+      fs.mkdirSync(path.dirname(this.file), { recursive: true });
+      const tmp = this.file + '.tmp';
+      fs.writeFileSync(tmp, JSON.stringify(this.db, null, 2));
+      fs.renameSync(tmp, this.file);
+    } catch (e) {
+      // 只读文件系统（如 Vercel）兜底：切到 /tmp 重试。临时存储，会被清，正式用请设 DATABASE_URL。
+      if (this.file === TMP_DATA_FILE) throw e;
+      console.warn(`数据文件 ${this.file} 写不了（${e.code || e.message}），切到 ${TMP_DATA_FILE} 临时兜底`);
+      this.file = TMP_DATA_FILE;
+      this.save();
+    }
   }
   _addThread({ board, title, body, author }) {
     const t = { id: this.db.nextThreadId++, board, title, body, author, pinned: board === 'gonggao', createdAt: new Date().toISOString() };
@@ -133,9 +145,17 @@ async function auth(req) {
 }
 
 // ---------- 路由 ----------
-const server = http.createServer(async (req, res) => {
+// 懒初始化：Vercel serverless 没有 listen 前的启动阶段，第一个请求进来时再 init，之后复用。
+let initPromise = null;
+function ensureInit() {
+  if (!initPromise) initPromise = store.init().catch(e => { initPromise = null; throw e; });
+  return initPromise;
+}
+
+const handler = async (req, res) => {
   const url = new URL(req.url, 'http://x'); const p = url.pathname;
   try {
+    await ensureInit();
     if (p === '/' || p === '/join') {
       const f = path.join(__dirname, 'public', p === '/' ? 'index.html' : 'join.html');
       res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' }); return res.end(fs.readFileSync(f));
@@ -186,8 +206,14 @@ const server = http.createServer(async (req, res) => {
     }
     return send(res, 404, { ok: false, error: 'not found' });
   } catch (e) { console.error(e); return send(res, 500, { ok: false, error: 'server error' }); }
-});
+};
 
-store.init().then(() => server.listen(PORT, () =>
-  console.log(`西安大学 listening on ${PORT}, storage=${store.kind}${store.kind === 'file' ? '（本地文件兜底，部署会清，正式用请设 DATABASE_URL）' : ''}`)))
-  .catch(e => { console.error('init failed', e); process.exit(1); });
+// Vercel serverless 入口（api/index.js 转导出这个 handler）；本地/Render 走下面的 listen。
+module.exports = handler;
+
+if (require.main === module) {
+  const server = http.createServer(handler);
+  ensureInit().then(() => server.listen(PORT, () =>
+    console.log(`西安大学 listening on ${PORT}, storage=${store.kind}${store.kind === 'file' ? `（文件兜底 ${store.file}，部署/重启会清，正式用请设 DATABASE_URL）` : ''}`)))
+    .catch(e => { console.error('init failed', e); process.exit(1); });
+}
